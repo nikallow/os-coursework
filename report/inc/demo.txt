@@ -1,0 +1,23 @@
+server: Server started
+user1 > Connected as 'user1'. Type /help.
+user2 > Connected as 'user2'. Type /help.
+user1 < /send user2 Hello
+user1 > [accepted]
+user2 > [user1] Hello
+user1 < /send absent Hello
+user1 > [error] Unknown recipient
+user2 < /after 1s user2 Self
+user2 > [accepted]
+user2 > [user2] Self
+user1 < /after 2s user2 Later
+user1 > [accepted]
+user1 < /quit
+user1: exit=0
+user2 < /quit
+user2: exit=0
+user2 > Connected as 'user2'. Type /help.
+user2 > [user1] Later
+Elapsed since acceptance: 2.105 s (recipient reconnected)
+user2 < /quit
+user2: exit=0
+server: exit=0

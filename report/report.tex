@@ -1,0 +1,685 @@
+\documentclass[12pt,a4paper]{article}
+\input{preamble}
+
+\newcommand{\ReportStudent}{Федосеев Николай Владимирович}
+\newcommand{\ReportGroup}{М8О-204БВ-25}
+\newcommand{\ReportTeacher}{Н. А. Гапонов}
+\newcommand{\ReportDate}{17.12.2026}
+\newcommand{\ReportYear}{2026}
+\newcommand{\ReportCourse}{Операционные системы и архитектура компьютера}
+
+\begin{document}
+\input{titlepage}
+
+\section{Условие}
+Цель работы --- реализовать программный прототип с использованием средств межпроцессного взаимодействия ОС и исследовать его работу.
+
+\subsection*{Задание, вариант 30}
+ Клиент-серверная система для передачи мгновенных сообщений. Клиент подключается к серверу по логину, отправляет сообщения другим клиентам по их логинам и принимает сообщения в реальном времени. Необходимо предусмотреть отложенную отправку себе или другому пользователю. Отключение отправителя не отменяет отправку. Связь между клиентом и сервером реализуется при помощи memory map.
+
+\section{Метод решения}
+
+\subsection{Организация взаимодействия}
+
+Используются две программы на C++20: \texttt{server} и \texttt{client}. Сервер запускается отдельно и создаёт объект разделяемой памяти. Клиенты подключаются к этому объекту по имени. Создавать дочерние процессы серверу не нужно: все экземпляры клиента запускаются независимо. В отличие от канала, использовавшегося в ЛР2, общая память не задаёт порядок чтения и записи данных. Порядок обмена устанавливается протоколом и примитивами синхронизации [1--4].
+
+Сервер работает в одном потоке и хранит реестр пользователей и ожидающие сообщения в собственном адресном пространстве. Клиент имеет основной поток для ввода команд и обмена запросами, а также поток приёма. Благодаря этому входящее сообщение может быть выведено в терминал, пока основной поток ждёт ввода или ответа на свой запрос.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[box/.style={draw,align=center,minimum height=8mm},>=Stealth, font=\small]
+\node[box,minimum width=4.8cm] (a) at (-3,2.2) {Клиент A\\основной поток, поток приёма};
+\node[box,minimum width=4.8cm] (b) at (3,2.2) {Клиент B\\основной поток, поток приёма};
+\node[box,minimum width=11cm,minimum height=15mm] (shm) at (0,0) {Общая память: \texttt{SharedRegion}\\\texttt{server\_notification}, слоты A, B, $\ldots$};
+\node[box,minimum width=8cm] (s) at (0,-2.0) {Сервер: один поток\\\texttt{UserRegistry}, \texttt{MessageStore}};
+\draw[<->] (a.south) -- (-3,0.75);
+\draw[<->] (b.south) -- (3,0.75);
+\draw[<->] (shm.south) -- (s.north);
+\end{tikzpicture}
+\caption{Взаимодействие процессов через общую память}
+\end{figure}
+
+Клиент A записывает запрос в свой слот, сервер читает его и помещает сообщение во входящую очередь клиента B. Прямого обмена между клиентами нет. Для запроса и ответа используется один почтовый ящик (\texttt{mailbox}); входящие сообщения передаются через отдельную очередь (\texttt{inbox}).
+
+\subsection{Структура отображения и протокол}
+
+В общей области хранятся признак готовности, один серверный семафор и 32 слота. Слот содержит состояние соединения, номер поколения, запрос, код ответа, очередь входящих сообщений, мьютекс и два семафора. При подключении клиент запоминает номер слота и его поколение. При освобождении и повторном захвате слота поколение увеличивается. Это позволяет отличить текущую сессию от предыдущей, занимавшей тот же индекс.
+
+\begin{table}[H]
+\caption{Ограничения программы}
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+Величина & Значение \\
+\midrule
+Число подключённых клиентов & 32 \\
+Число зарегистрированных логинов & 128 \\
+Длина логина & 1--31 символ из латинских букв, цифр и подчёркивания \\
+Размер текста & 1--1024 байта \\
+Входящая очередь одного клиента & 32 сообщения \\
+Серверное хранилище & 1024 сообщения \\
+Задержка & 0--86400 секунд \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Объект создаётся с правами 0600. Клиенты и сервер получают разные виртуальные адреса, но отображают одни и те же страницы объекта с \texttt{MAP\_SHARED}. Указатель, записанный одним процессом, не является переносимым адресом для другого. Поэтому запросы и сообщения содержат массивы символов и числовые поля, а не \texttt{std::string} или указатели. Строки C++ используются локально при разборе команд и формировании вывода.
+
+В одном слоте одновременно находится не более одного запроса. Состояние почтового ящика проходит последовательность \texttt{Empty} $\to$ \texttt{Request} $\to$ \texttt{Reply} $\to$ \texttt{Empty}. Переходы выполняются под мьютексом. Клиент не отправляет следующий запрос, пока не забрал ответ на предыдущий.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[box/.style={draw,minimum width=26mm,minimum height=8mm},>=Stealth,font=\small]
+\node[box] (e) {\texttt{Empty}};
+\node[box,right=18mm of e] (r) {\texttt{Request}};
+\node[box,right=18mm of r] (p) {\texttt{Reply}};
+\draw[->] (e) -- node[above]{клиент} (r);
+\draw[->] (r) -- node[above]{сервер} (p);
+\draw[->] (p.south) -- ++(0,-0.6) -| node[pos=0.25,below]{клиент забрал ответ} (e.south);
+\end{tikzpicture}
+\caption{Состояния почтового ящика}
+\end{figure}
+
+Мьютекс защищает согласованность полей слота, семафоры уведомляют об изменении этих полей. \texttt{server\_notification} будит сервер, \texttt{reply\_sem} --- основной поток клиента, \texttt{inbox\_sem} --- поток приёма. Значение семафора не равно числу сообщений в очереди. Перед проверкой состояния накопленные уведомления снимаются; если после проверки приходит новый запрос или сообщение, уведомление остаётся доступным для последующего ожидания. Ожидание выполняется вне мьютекса [5--7].
+
+\subsection{Кольцевая очередь}
+
+Входящие сообщения находятся в массиве вместимостью $Q=32$. Индекс $h$ указывает на первый занятый элемент, $t$ --- на место следующей записи, $n$ --- число занятых элементов. Для корректной очереди выполняются условия
+\[
+ 0\leq h,t<Q,\qquad 0\leq n\leq Q,\qquad t=(h+n)\bmod Q.
+\]
+При записи в неполную очередь сообщение копируется в элемент $t$, затем $t=(t+1)\bmod Q$ и $n=n+1$. При чтении непустой очереди копируется элемент $h$, затем $h=(h+1)\bmod Q$ и $n=n-1$. Поле $n$ отличает полную очередь от пустой: в обоих случаях $h=t$. Перемещать остальные элементы массива не нужно.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,>=Stealth]
+\foreach \i in {0,...,7}{\draw (\i,0) rectangle ++(1,.65);\node at (\i+.5,-.25){\i};}
+\foreach \i in {0,6,7}{\fill[gray!20] (\i+.04,.04) rectangle ++(.92,.57);}
+\node at (6.5,.32){A};\node at (7.5,.32){B};\node at (.5,.32){C};
+\draw[->] (6.5,1.3) node[above]{head} -- (6.5,.66);
+\draw[->] (1.5,1.3) node[above]{tail} -- (1.5,.66);
+\node at (4,-.78){\texttt{count = 3}};
+\end{tikzpicture}
+\caption{Пример кольцевой очереди на восьми элементах}
+\end{figure}
+
+\subsection{Отложенная доставка}
+
+Логин получает постоянный в рамках работы сервера идентификатор. Связь между идентификатором пользователя и номером текущего слота хранится отдельно. При выходе клиента эта связь удаляется, однако запись логина остаётся в реестре. Поэтому адресат может не иметь активного подключения в момент отправки. Отправка логину, который ещё ни разу не зарегистрирован, отклоняется.
+
+Обычные и отложенные сообщения проходят через один массив \texttt{MessageStore}. Пусть $d$ --- задержка в миллисекундах, а $t_0$ --- момент принятия сообщения по монотонным часам. Срок доставки задаётся как
+\[
+ D=\begin{cases}t_0,&d=0,\\ t_0+d+1,&d>0.\end{cases}
+\]
+Дополнительная миллисекунда при положительной задержке компенсирует округление времени вниз. \texttt{CLOCK\_MONOTONIC} не зависит от скачков календарного времени [8]. Сервер не создаёт отдельный поток и не вызывает \texttt{sleep} для каждого сообщения.
+
+Для каждого подключённого получателя из записей со сроком $D\leq t$ выбирается запись с минимальной парой $(D, id)$. При равных сроках первым передаётся сообщение с меньшим порядковым номером. После помещения в очередь запись удаляется из хранилища. Если получатель не подключён или очередь полна, запись остаётся на сервере до следующей попытки. Срок доставки не привязан к слоту отправителя. Отключение отправителя не меняет ни срок, ни содержимое сообщения.
+
+При отсутствии работы сервер ожидает уведомления до ближайшего будущего срока доставки или до очередной проверки через 100 мс, в зависимости от того, что наступит раньше. Просроченная запись для отключённого получателя не вызывает непрерывного активного ожидания.
+
+\subsection{Сложность}
+
+Пусть $C$ --- число слотов, $U$ --- вместимость реестра, $P$ --- вместимость хранилища сообщений, $Q$ --- вместимость входящей очереди. Поиск логина занимает $O(U)$, поиск свободной записи и ближайшего готового сообщения --- $O(P)$. Проверка запросов всех слотов требует $O(C)$ без учёта обработки самих запросов. При доставке не более $Q$ сообщений в каждый слот верхняя оценка обхода составляет $O(CQP)$. Вставка и извлечение из кольцевой очереди занимают $O(1)$ по числу её элементов. Размер текста ограничен константой. Размещение массивов фиксированного размера ограничивает расход памяти и исключает динамическое выделение памяти при добавлении записи в серверное хранилище.
+
+\section{Описание программы}
+
+\subsection{Структура файлов}
+\begin{table}[H]
+\caption{Файлы программы}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6cm} L@{}}
+\toprule
+Файл & Назначение \\
+\midrule
+\texttt{src/ipc/config.hpp, protocol.hpp} & Константы, типы запросов и ответов. \\
+\texttt{src/ipc/shared\_region.hpp} & Структуры общей памяти и операции кольцевой очереди. \\
+\texttt{src/ipc/shared\_memory.*} & Создание и отображение объекта памяти, освобождение ресурсов. \\
+\texttt{src/ipc/synchronization.*} & Межпроцессные мьютексы, семафоры и монотонное время. \\
+\texttt{src/ipc/channel.*} & Подключение, запрос--ответ, извлечение входящих сообщений. \\
+\texttt{src/ipc/validation.hpp} & Проверка и копирование логинов. \\
+\texttt{src/server/main.cpp, server.*} & Запуск сервера, цикл обработки, доставка, остановка. \\
+\texttt{src/server/requests.cpp} & Обработка запросов подключения, отправки и отключения. \\
+\texttt{src/server/users.*, messages.*} & Реестр логинов и хранилище сообщений. \\
+\texttt{src/client/main.cpp, cli.*} & Ввод команд, их разбор и вызов операций. \\
+\texttt{src/client/client.*} & Состояние клиента и поток приёма. \\
+\texttt{src/client/presentation.*} & Синхронизированный вывод в терминал. \\
+\texttt{src/common/signals.*} & Обработчики сигналов. \\
+\texttt{CMakeLists.txt, bench.py} & Сборка программ и измерение производительности. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Основные типы данных}
+
+\begin{table}[H]
+\caption{Структуры и классы}
+\begin{tabularx}{\linewidth}{@{}l L@{}}
+\toprule
+Тип & Назначение \\
+\midrule
+\texttt{SharedRegion} & Признак готовности, общий семафор и массив клиентских слотов. \\
+\texttt{ClientSlot} & Мьютекс, семафоры, состояние, поколение, запрос, ответ и входящая очередь. \\
+\texttt{Request} & Тип операции, логины, задержка, длина и текст. \\
+\texttt{InboxMessage} & Логин отправителя, длина и текст сообщения. \\
+\texttt{InboxQueue} & Кольцевая очередь, индексы чтения и записи, число элементов. \\
+\texttt{SessionHandle} & Номер слота и поколение текущей сессии. \\
+\texttt{PendingMessage} & Признак занятости, ID, идентификаторы участников, срок доставки и текст. \\
+\texttt{UserRegistry} & Массив зарегистрированных логинов; индекс задаёт ID пользователя. \\
+\texttt{MessageStore} & Массив ожидающих сообщений и счётчик их ID. \\
+\texttt{CallResult} & Код результата в виде текста ошибки и признак фатальной ошибки. \\
+\texttt{ReceiveResult} & Состояние операции приёма и извлечённое сообщение. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Основные функции}
+
+\begin{table}[H]
+\caption{Управление общей памятью и синхронизация}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{7.4cm} L@{}}
+\toprule
+Функция & Назначение \\
+\midrule
+\texttt{SharedMemoryOwner::create} & Создаёт объект, задаёт размер, отображает и инициализирует его. \\
+\texttt{initialize\_region} & Инициализирует серверный семафор и примитивы каждого слота. \\
+\texttt{SharedMemoryClient::attach} & Проверяет объект и отображает его в клиенте. \\
+\texttt{SharedMemoryOwner::shutdown} & Удаляет имя, при возможности уничтожает примитивы, снимает отображение. \\
+\texttt{SlotMutexGuard::record\_lock} & Обрабатывает результат захвата, в том числе гибель владельца. \\
+\texttt{sem\_drain} & Удаляет до 32 накопленных уведомлений без ожидания. \\
+\texttt{sem\_wait\_until} & Ждёт семафор до монотонного дедлайна. \\
+\texttt{now\_ms} & Получает монотонное время в миллисекундах. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\begin{table}[H]
+\caption{Функции IPC-канала клиента}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{7.4cm} L@{}}
+\toprule
+Функция & Назначение \\
+\midrule
+\texttt{ClientChannel::connect} & Захватывает свободный слот и публикует запрос подключения. \\
+\texttt{ClientChannel::call} & Проверяет сессию, публикует запрос и ждёт результат. \\
+\texttt{ClientChannel::wait\_reply} & Проверяет почтовый ящик и возвращает ответ. \\
+\texttt{ClientChannel::receive} & Проверяет слот, извлекает сообщение или ждёт уведомление. \\
+\texttt{ClientChannel::release\_slot} & Освобождает закрытый слот либо помечает его повреждённым. \\
+\texttt{ClientChannel::detach} & Снимает отображение и сбрасывает дескриптор сессии. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\begin{table}[H]
+\caption{Функции серверной части}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{7.4cm} L@{}}
+\toprule
+Функция & Назначение \\
+\midrule
+\texttt{Server::run} & Главный цикл: запросы, доставка, ожидание. \\
+\texttt{Server::process\_requests} & Перебирает слоты и публикует ответы. \\
+\texttt{Server::handle\_request} & Проверяет тип операции, аргументы и наличие получателя. \\
+\texttt{Server::connect\_request} & Регистрирует логин и связывает его со слотом. \\
+\texttt{Server::deliver\_messages} & Переносит готовые сообщения во входящие очереди. \\
+\texttt{Server::lock\_slot} & Захватывает слот, восстанавливает повреждённые слоты. \\
+\texttt{UserRegistry::find\_by\_login} & Ищет идентификатор по логину. \\
+\texttt{MessageStore::add} & Сохраняет сообщение и вычисляет срок. \\
+\texttt{find\_earliest\_ready\_for\_recipient} & Ищет ближайшее готовое сообщение для получателя. \\
+\texttt{MessageStore::next\_deadline} & Определяет срок следующего пробуждения. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\begin{table}[H]
+\caption{Функции клиентской части}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{7.4cm} L@{}}
+\toprule
+Функция & Назначение \\
+\midrule
+\texttt{BoundedLineReader::next\_line} & Ожидает stdin через poll, читает байты и выделяет строку. \\
+\texttt{parse\_cli\_line} & Разбирает команду, логин, задержку и текст. \\
+\texttt{Client::send\_message} & Заполняет запрос и вызывает IPC-канал. \\
+\texttt{Client::start\_receiver} & Создаёт поток приёма с установленной маской сигналов. \\
+\texttt{Client::receiver\_loop} & Получает сообщения до закрытия или ошибки. \\
+\texttt{TerminalOutput::write} & Записывает строку в stdout под локальным мьютексом. \\
+\texttt{Client::shutdown} & Отключает клиента и освобождает его ресурсы. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Системные вызовы и библиотечные функции}
+
+\begin{table}[H]
+\caption{Управление разделяемой памятью}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.7cm} L@{}}
+\toprule
+В коде & Назначение \\
+\midrule
+\texttt{shm\_open} & Создаёт или открывает объект POSIX SHM; в Linux открытие видно как openat. \\
+\texttt{fstat} & Получает размер, владельца, режим и тип объекта. \\
+\texttt{flock} & Получает разделяемую или эксклюзивную блокировку открытого объекта. \\
+\texttt{posix\_fallocate} & Резервирует диапазон байтов; в Linux используется fallocate. \\
+\texttt{mmap} & Отображает объект с заданными правами и режимом \texttt{MAP\_SHARED}. \\
+\texttt{shm\_unlink} & Удаляет имя объекта; существующие отображения остаются доступны. \\
+\texttt{munmap, close} & Снимают отображение и закрывают файловый дескриптор. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\begin{table}[H]
+\caption{Потоки и синхронизация}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.7cm} L@{}}
+\toprule
+В коде & Назначение \\
+\midrule
+\texttt{pthread\_create, pthread\_join} & Создают поток и ожидают его завершения. \\
+\texttt{pthread\_mutexattr\_setpshared} & Устанавливает межпроцессный режим мьютекса. \\
+\texttt{pthread\_mutexattr\_setrobust} & Разрешает обнаружить смерть владельца. \\
+\texttt{pthread\_mutex\_init},\newline\texttt{pthread\_mutex\_destroy} & Создают и уничтожают мьютекс. \\
+\texttt{pthread\_mutex\_trylock} & Захватывает мьютекс без ожидания. \\
+\texttt{pthread\_mutex\_clocklock} & Ожидает мьютекс до абсолютного дедлайна. \\
+\texttt{pthread\_mutex\_consistent} & Восстанавливает согласованность robust-мьютекса после EOWNERDEAD. \\
+\texttt{pthread\_mutex\_unlock} & Освобождает мьютекс. \\
+\texttt{sem\_init, sem\_destroy} & Создают и уничтожают безымянный семафор. \\
+\texttt{sem\_trywait, sem\_clockwait} & Забирают уведомление сразу или с ожиданием. \\
+\texttt{sem\_post} & Добавляет уведомление и при необходимости будит ожидающего. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+\begin{table}[H]
+\caption{Ввод, вывод и время}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.7cm} L@{}}
+\toprule
+В коде & Назначение \\
+\midrule
+\texttt{poll} & Проверяет готовность stdin с ограничением времени ожидания. \\
+\texttt{read, write} & Читают и записывают байты через файловые дескрипторы. \\
+\texttt{clock\_gettime} & Читает монотонные часы для расчёта дедлайна. \\
+\texttt{sigaction, pthread\_sigmask} & Устанавливают обработчики и маску сигналов. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Функции \texttt{pthread\_*} и \texttt{posix\_fallocate} возвращают код ошибки непосредственно. Остальные перечисленные функции в случае ошибки, как правило, возвращают $-1$ (\texttt{mmap} --- \texttt{MAP\_FAILED}) и устанавливают \texttt{errno}. Успешные \texttt{read} и \texttt{write} возвращают число обработанных байтов. Часть операций мьютексов и семафоров выполняется в пользовательском пространстве; при блокировке и пробуждении glibc может обращаться к ядру через \texttt{futex} [9].
+
+\subsection{Ключевые фрагменты кода}
+
+\subsubsection*{Создание общей памяти}
+
+Сервер вызывает \texttt{shm\_open} с флагами \texttt{O\_CREAT | O\_EXCL | O\_RDWR}. Если объект с таким именем уже существует, создание завершается ошибкой. Далее проверяются права и получается эксклюзивная блокировка. \texttt{posix\_fallocate} увеличивает размер объекта до \texttt{sizeof(SharedRegion)} и резервирует пространство. При \texttt{mmap} адрес выбирается ядром, начальное смещение равно нулю. Через placement new создаётся структура по возвращённому адресу, без нового выделения памяти.
+
+\begin{listingblock}{Отображение объекта на стороне сервера}
+\inputcode[firstline=98,lastline=114]{../src/ipc/shared_memory.cpp}
+\end{listingblock}
+
+После создания объекта \texttt{initialize\_region} инициализирует 32 межпроцессных robust-мьютекса и 65 безымянных семафоров. Начальное значение каждого семафора равно нулю, параметр \texttt{pshared} равен единице. Признак \texttt{ready} устанавливается после успешного создания примитивов. Клиент проверяет размер объекта до \texttt{LOCK\_SH} и повторно после него, затем отображает область и проверяет \texttt{ready}. Разделяемая блокировка удерживается до снятия отображения. Это позволяет серверу не уничтожать примитивы, пока ими могут пользоваться клиенты.
+
+\subsubsection*{Подключение и отправка запроса}
+
+Клиент перебирает слоты без блокирующего ожидания. При нахождении свободного слота очищает его данные, меняет поколение, записывает логин и публикует запрос \texttt{Connect}. Сервер проверяет логин, ищет его в реестре, при необходимости добавляет и проверяет отсутствие другого активного подключения. После успеха состояние слота становится \texttt{Active}.
+
+\Needspace{16\baselineskip}
+\begin{listingblock}{Захват слота и публикация Connect}
+\inputcode[firstline=40,lastline=52]{../src/ipc/channel.cpp}
+\end{listingblock}
+
+Обычный запрос отправки формируется в \texttt{Client::send\_message}. В строках ниже \texttt{call} записывает весь запрос под мьютексом, освобождает его и уведомляет сервер. Если дедлайн истёк до публикации, сообщение не было отправлено.
+
+\begin{listingblock}{Публикация запроса в ClientChannel::call}
+\inputcode[firstline=79,lastline=85]{../src/ipc/channel.cpp}
+\end{listingblock}
+
+Сервер в \texttt{process\_requests} получает мьютекс того же слота, проверяет состояние почтового ящика и вызывает \texttt{handle\_request}. Для отправки проверяются логин получателя, длина текста, задержка и наличие свободного места в хранилище. Отправитель берётся из серверного массива \texttt{slot\_users\_}, а не из пользовательского поля запроса.
+
+\begin{listingblock}{Публикация ответа сервером}
+\inputcode[firstline=98,lastline=105]{../src/server/requests.cpp}
+\end{listingblock}
+
+Клиент читает код результата только после проверки поколения и состояния почтового ящика. \texttt{Ok} означает, что сервер принял сообщение в хранилище. Это не подтверждение вывода сообщения получателем. После чтения ответа почтовый ящик снова пуст.
+
+\subsubsection*{Отложенная отправка и получение сообщения}
+
+При добавлении сообщения сервер находит свободную ячейку, вычисляет срок, записывает идентификаторы участников и копирует текст. При отсутствии свободных ячеек возвращается \texttt{GlobalPendingFull}.
+
+\Needspace{15\baselineskip}
+\begin{listingblock}{Сохранение сообщения}
+\inputcode[firstline=15,lastline=25]{../src/server/messages.cpp}
+\end{listingblock}
+
+Основной цикл сначала обрабатывает запросы, затем доставляет сообщения со сроком не позднее текущего момента. В \texttt{deliver\_messages} получатель определяется по активному слоту. Под мьютексом сервер копирует готовую запись во входящую очередь; только после успешной вставки удаляет исходную запись.
+
+\begin{listingblock}{Передача сообщения в очередь получателя}
+\inputcode[firstline=76,lastline=92]{../src/server/server.cpp}
+\end{listingblock}
+
+В потоке приёма \texttt{ClientChannel::receive} проверяет поколение, состояние слота и очередь. При наличии сообщения вызывает \texttt{inbox\_pop}, после освобождения мьютекса возвращает локальную копию в \texttt{receiver\_loop}. Если очередь до извлечения была полной, клиент будит сервер, чтобы тот мог доставить следующие сообщения. Вывод выполняется через \texttt{TerminalOutput::write\_message}, которая формирует строку с логином отправителя и вызывает \texttt{write}.
+
+
+\subsubsection*{Чтение команд и работа потоков}
+
+Основной поток ожидает доступность stdin через \texttt{poll} с интервалом 100 мс. Это позволяет периодически проверять состояние клиента даже при отсутствии ввода. \texttt{read} может вернуть часть строки или несколько строк сразу. \texttt{BoundedLineReader} накапливает данные до перевода строки, а при превышении 1280 байтов отбрасывает команду целиком. При EOF последняя непустая строка обрабатывается и без завершающего перевода строки. \texttt{parse\_cli\_line} проверяет формат команды и длины аргументов. При отложенной отправке \texttt{from\_chars} разбирает целое число секунд; задержка переводится в миллисекунды.
+
+Оба потока используют один объект вывода. Локальный мьютекс \texttt{TerminalOutput} защищает от перемешивания байтов отдельных строк. \texttt{write} вызывается повторно при частичной записи или \texttt{EINTR}. При создании потока приёма блокируются \texttt{SIGINT} и \texttt{SIGTERM}; новый поток наследует маску, а основной восстанавливает прежнюю. Обработчик сигнала только устанавливает флаг типа \texttt{sig\_atomic\_t} [10, 11].
+
+\subsection{Обработка ошибок и завершение}
+
+Состояние слота при нормальной работе проходит путь \texttt{Free} $\to$ \texttt{Connecting} $\to$ \texttt{Active} $\to$ \texttt{Closing} $\to$ \texttt{Free}. При отказе подключения сервер сразу переводит слот в \texttt{Closing}. При повреждении данных слот переводится в \texttt{Broken}, сервер сбрасывает связь с пользователем и освобождает слот. Каждое чтение ответа или входящего сообщения проверяет поколение, чтобы старый клиент не мог использовать новую сессию.
+
+Для мьютекса устанавливается межпроцессный режим (\texttt{PTHREAD\_PROCESS\_SHARED}) и режим восстановления после гибели владельца (\texttt{PTHREAD\_MUTEX\_ROBUST}). При \texttt{EOWNERDEAD} новый владелец уже получил блокировку, но данные могли быть частично изменены. \texttt{record\_lock} сбрасывает данные слота, устанавливает \texttt{Broken} и вызывает \texttt{pthread\_mutex\_consistent}. Примитивы синхронизации при этом не переинициализируются. Сервер при следующем обходе освобождает повреждённый слот.
+
+Дедлайн обычного запроса составляет 2000 мс, отключения --- 500 мс. Таймаут до публикации означает, что запрос не отправлен. После публикации результат может быть неизвестен: например, сервер успел сохранить сообщение, но клиент не получил ответ. Автоматический повтор в таком случае способен породить дубликат, поэтому клиент закрывает соединение.
+
+При штатном выходе основной поток отправляет \texttt{Disconnect}. Сервер сбрасывает связь с пользователем и устанавливает \texttt{Closing}. Клиент останавливает поток приёма, уведомляет его через семафор и ждёт \texttt{pthread\_join}. Только после этого освобождает слот, снимает отображение и закрывает дескриптор. Такой порядок исключает обращение потока приёма к уже снятому отображению.
+
+При остановке сервер переводит доступные занятые слоты в \texttt{Closing} и уведомляет клиентов. Затем удаляет имя объекта через \texttt{shm\_unlink}. Если эксклюзивный \texttt{flock} получен, клиентских разделяемых блокировок больше нет и примитивы уничтожаются. В противном случае сервер не уничтожает используемые клиентами примитивы. Отображения продолжают существовать до освобождения оставшихся ссылок на объект.
+
+Robust-мьютекс обнаруживает только гибель владельца захваченной блокировки. Аварийное завершение клиента вне критической секции может оставить занятый слот. При аварийном завершении сервера объект может остаться в \texttt{/dev/shm}. Реестр и ожидающие записи находятся в памяти сервера и не переживают его перезапуск. Сообщение, уже перенесённое во входящую очередь, при отключении получателя до чтения может быть потеряно: отдельного подтверждения прочтения протокол не предусматривает.
+
+\section{Сборка и запуск}
+Используются C++20, CMake и POSIX threads. Сборка и запуск сервера:
+\begin{terminal}
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+./build/server
+\end{terminal}
+
+В отдельных терминалах запускаются клиенты:
+\begin{terminal}
+./build/client --login user1
+./build/client --login user2
+\end{terminal}
+
+Без ключа \texttt{--login} программа запрашивает логин. Команда \texttt{/send user2 Привет} отправляет сообщение сразу, \texttt{/after 10s user2 Сообщение} задаёт задержку в 10 секунд. Ответ \texttt{[accepted]} означает принятие сообщения сервером. Для выхода используется \texttt{/quit}, для остановки сервера --- Ctrl+C.
+
+\subsection{Проверка работы}
+
+Для проверки текущей реализации программы собраны в Release на Debian 13 (x86-64, GCC 14.2). Последовательно проверены обычная отправка, отказ при неизвестном логине, отложенная отправка себе, а также доставка после отключения обоих клиентов и повторного входа получателя. Время в последнем случае отсчитывается от получения подтверждения отправителем до получения сообщения после повторного подключения. Полный протокол проверки приведён в приложении~Б.
+
+\begin{listingblock}{Отложенная отправка и повторное подключение}
+\inputterminal[firstline=12,lastline=22]{inc/demo.txt}
+\end{listingblock}
+
+От получения подтверждения до вывода сообщения после повторного подключения прошло 2,105 с при заданной задержке 2 с. Отправитель к этому моменту уже завершился. Все процессы завершились с кодом 0.
+
+\section{Исследование системных вызовов}
+Трассировка выполнена для сервера и трёх клиентов на Fedora Linux с ключами \texttt{-f -tt -T -yy}. Ниже приведены фрагменты полученных файлов. Трассы и нагрузочные измерения сняты до окончательного переименования исполняемых файлов и объекта общей памяти. Старые имена в результатах сохранены, механизм обмена не изменился. Сохранённые фрагменты приведены целиком в приложении~В; полная трассировка в текущем дереве проекта отсутствует.
+
+\begin{listingblock}{Создание и отображение общей памяти}
+\inputterminal[firstline=1,lastline=6]{inc/server-extract.txt}
+\end{listingblock}
+
+\texttt{shm\_open} в Linux вызывает \texttt{openat} для объекта в \texttt{/dev/shm}. Вызов \texttt{fallocate} выделяет 1\,125\,672 байта, после чего сервер отображает область с \texttt{MAP\_SHARED}.
+
+\begin{listingblock}{Подключение клиента user1}
+\inputterminal[firstline=1,lastline=5]{inc/user1-extract.txt}
+\end{listingblock}
+
+Одна область отображена у сервера по адресу \texttt{0x7fc40dced000}, а у клиента по \texttt{0x7fc54c0ed000}. Разность адресов не влияет на доступ к одним и тем же данным. Два \texttt{fstat} проверяют размер до и после \texttt{LOCK\_SH}.
+
+\begin{listingblock}{Создание потока и ожидание уведомлений}
+\inputterminal[firstline=6,lastline=8]{inc/user1-extract.txt}
+\end{listingblock}
+
+\texttt{pthread\_create} вызывает \texttt{clone3} с \texttt{CLONE\_VM} и \texttt{CLONE\_THREAD}. Поток 31978 принимает сообщения, а 31977 читает команды. Ожидание и пробуждение семафора видны через \texttt{futex}. При отсутствии работы сервер ожидает до 100 мс (вызов \texttt{FUTEX\_WAIT\_BITSET} завершился с \texttt{ETIMEDOUT} через 0,100484 с). Получение монотонного времени может происходить через vDSO, без системного вызова.
+
+\begin{listingblock}{Отправка сообщения user1}
+\inputterminal[firstline=9,lastline=10]{inc/user1-extract.txt}
+\end{listingblock}
+\begin{listingblock}{Получение сообщения user2}
+\inputterminal[firstline=3,lastline=3]{inc/user2-extract.txt}
+\end{listingblock}
+
+\texttt{read(0, ...)} читает команду, \texttt{write(1, ...)} выводит подтверждение или полученное сообщение. Между процессами текст передаётся записью в отображённую память, без отдельных вызовов чтения и записи для IPC.
+
+\begin{table}[H]
+\caption{События отложенной доставки}
+\begin{tabularx}{\linewidth}{@{}p{3.4cm}p{2.1cm}L@{}}
+\toprule
+Время & Клиент & Событие \\ \midrule
+11:58:41.462055 & user3 & Подтверждение отложенного сообщения. \\
+11:58:43.531163 & user3 & Завершение процесса. \\
+11:58:51.462928 & user2 & Вывод отложенного сообщения. \\
+11:59:02.889727 & user1 & Подтверждение сообщения самому себе. \\
+11:59:12.890536 & user1 & Вывод собственного сообщения. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{listingblock}{Подтверждение и завершение отправителя user3}
+\inputterminal[firstline=3,lastline=5]{inc/user3-extract.txt}
+\end{listingblock}
+\begin{listingblock}{Получение отложенного сообщения user2}
+\inputterminal[firstline=6,lastline=6]{inc/user2-extract.txt}
+\end{listingblock}
+
+От подтверждения первого отложенного сообщения до вывода прошло 10,000873 с. Отправитель завершился за 7,931765 с до получения сообщения. Сообщение самому себе выведено через 10,000809 с после подтверждения.
+
+\begin{listingblock}{Освобождение отображения клиента}
+\inputterminal[firstline=6,lastline=9]{inc/user3-extract.txt}
+\end{listingblock}
+\begin{listingblock}{Освобождение общей памяти сервером}
+\inputterminal[firstline=9,lastline=14]{inc/server-extract.txt}
+\end{listingblock}
+
+Поток приёма завершается до освобождения отображения. Сервер удаляет имя объекта через \texttt{unlink}, получает эксклюзивную блокировку и освобождает отображение. Все четыре процесса завершились с кодом 0.
+
+\section{Нагрузочное исследование}
+Скрипт \texttt{bench.py} запускает сервер и клиентов, после подключения отправляет 10\,000 сообщений за эксперимент. Клиенты работают парами: один отправляет сообщение, другой принимает. Следующая отправка в паре выполняется после получения подтверждения и сообщения. При увеличении числа клиентов пары работают параллельно. Каждый эксперимент повторяется три раза, трассировка отключена. Из времени измерения исключены запуск и подключение процессов.
+
+Пропускная способность рассчитывается как $R=N/T$, где $N=10000$, а $T$ --- время выполнения всех обменов. Средняя задержка одного обмена равна сумме интервалов между отправкой команды и получением обоих ответов, делённой на $N$. Замер включает обработку команд, синхронизацию, вывод и чтение из Python, а не только передачу через общую память. В таблицах приведены арифметические средние трёх запусков; исходные результаты находятся в \texttt{report/inc/stats.txt}.
+
+\begin{table}[H]
+\caption{Зависимость от размера сообщения, два клиента}
+\centering
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Размер, Б & Время, с & Сообщений/с & Задержка, мкс \\ \midrule
+16 & 0,2977 & 33605 & 29,6 \\
+64 & 0,2940 & 34016 & 29,3 \\
+256 & 0,3296 & 30953 & 32,8 \\
+512 & 0,2957 & 33823 & 29,4 \\
+1024 & 0,3276 & 31552 & 32,6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+При увеличении размера с 16 до 1024 байт средняя скорость уменьшилась на 6,1\%. Задержка лежит в пределах 29--33 мкс. Монотонного снижения скорости нет: при 1024 байтах отдельные запуски дали от 24260 до 37530 сообщений/с. В исследуемом диапазоне влияние размера невелико по сравнению с разбросом измерений и накладными расходами обмена.
+
+\begin{table}[H]
+\caption{Зависимость от числа клиентов, сообщение 256 байт}
+\centering
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Клиенты & Время, с & Сообщений/с & Задержка, мкс \\ \midrule
+2 & 0,2929 & 34146 & 29,1 \\
+4 & 0,2033 & 51504 & 36,7 \\
+8 & 0,1338 & 75196 & 52,2 \\
+16 & 0,1946 & 51482 & 152,5 \\
+32 & 0,1939 & 51808 & 301,4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Наибольшая средняя пропускная способность получена при восьми клиентах: 75\,196 сообщений/с, в 2,20 раза больше, чем при двух. При 16 и 32 клиентах она снижается до 51--52 тыс. сообщений/с, а задержка растёт. Сервер остаётся однопоточным: увеличение числа пар позволяет перекрывать ожидания, но затем увеличивает конкуренцию за процессор и время обработки запросов. При 32 клиентах задержка одного обмена в 10,4 раза больше, чем при двух. Отдельные причины замедления экспериментом не измерялись.
+
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=.86\linewidth,height=5.1cm,xlabel={Размер сообщения, байт},ylabel={Сообщений/с},xtick={16,64,256,512,1024},xticklabel style={font=\small},xmode=log,log basis x=2,xticklabels={16,64,256,512,1024},scaled ticks=false,ymin=0,ymax=40000,grid=major,grid style={gray!20}]
+\addplot[black,mark=*] coordinates {(16,33605) (64,34016) (256,30953) (512,33823) (1024,31552)};
+\end{axis}
+\end{tikzpicture}
+\caption{Пропускная способность при изменении размера сообщения}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=.86\linewidth,height=5.1cm,xlabel={Число клиентов},ylabel={Сообщений/с},xtick={2,4,8,16,32},scaled ticks=false,ymin=0,ymax=85000,grid=major,grid style={gray!20}]
+\addplot[black,mark=*] coordinates {(2,34146) (4,51504) (8,75196) (16,51482) (32,51808)};
+\end{axis}
+\end{tikzpicture}
+\caption{Пропускная способность при изменении числа клиентов}
+\end{figure}
+
+\section{Выводы}
+Реализован клиент-серверный мессенджер на основе общей памяти. В ходе работы изучены отображение объектов через \texttt{mmap}, межпроцессные мьютексы, семафоры и взаимодействие потоков клиента. Проверена мгновенная и отложенная доставка, в том числе после отключения отправителя. Передача через общую область не требует системных вызовов чтения и записи для каждого сообщения, однако ожидание и уведомление могут приводить к \texttt{futex}.
+
+В проведённых измерениях размер сообщения до 1024 байт слабо влиял на скорость обмена. При увеличении числа клиентов максимальная средняя скорость достигнута при восьми клиентах, дальнейшее увеличение нагрузки повышает задержку доставки.
+
+\section{Источники}
+
+\begin{enumerate}
+\item \href{https://man7.org/linux/man-pages/man7/shm_overview.7.html}{Linux man-pages, shm\_overview(7), POSIX shared memory}.
+\item \href{https://man7.org/linux/man-pages/man3/shm_open.3.html}{Linux man-pages, shm\_open(3), shm\_unlink}.
+\item \href{https://man7.org/linux/man-pages/man2/mmap.2.html}{Linux man-pages, mmap(2), munmap}.
+\item \href{https://man7.org/linux/man-pages/man2/flock.2.html}{Linux man-pages, flock(2)}; \href{https://man7.org/linux/man-pages/man3/posix_fallocate.3.html}{posix\_fallocate(3)}.
+\item \href{https://man7.org/linux/man-pages/man3/pthread_mutexattr_setpshared.3.html}{Linux man-pages, pthread\_mutexattr\_setpshared(3)}.
+\item \href{https://man7.org/linux/man-pages/man3/pthread_mutexattr_setrobust.3.html}{Linux man-pages, pthread\_mutexattr\_setrobust(3)}; \href{https://man7.org/linux/man-pages/man3/pthread_mutex_consistent.3.html}{pthread\_mutex\_consistent(3)}.
+\item \href{https://man7.org/linux/man-pages/man7/sem_overview.7.html}{Linux man-pages, sem\_overview(7)}; \href{https://man7.org/linux/man-pages/man3/sem_init.3.html}{sem\_init(3)}; \href{https://man7.org/linux/man-pages/man3/sem_wait.3.html}{sem\_wait(3)}.
+\item \href{https://man7.org/linux/man-pages/man3/clock_gettime.3.html}{Linux man-pages, clock\_gettime(3)}.
+\item \href{https://man7.org/linux/man-pages/man2/futex.2.html}{Linux man-pages, futex(2)}.
+\item \href{https://man7.org/linux/man-pages/man3/pthread_create.3.html}{Linux man-pages, pthread\_create(3)}; \href{https://man7.org/linux/man-pages/man3/pthread_join.3.html}{pthread\_join(3)}.
+\item \href{https://man7.org/linux/man-pages/man2/poll.2.html}{Linux man-pages, poll(2)}; \href{https://man7.org/linux/man-pages/man2/read.2.html}{read(2)}; \href{https://man7.org/linux/man-pages/man2/write.2.html}{write(2)}.
+\end{enumerate}
+
+\appendixsection{А}{Исходный код программы и сборка}
+
+\begin{listingblock}{Файл src/ipc/channel.cpp}
+\inputcode{../src/ipc/channel.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/channel.hpp}
+\inputcode{../src/ipc/channel.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/config.hpp}
+\inputcode{../src/ipc/config.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/protocol.hpp}
+\inputcode{../src/ipc/protocol.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/shared\_memory.cpp}
+\inputcode{../src/ipc/shared_memory.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/shared\_memory.hpp}
+\inputcode{../src/ipc/shared_memory.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/shared\_region.hpp}
+\inputcode{../src/ipc/shared_region.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/synchronization.cpp}
+\inputcode{../src/ipc/synchronization.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/synchronization.hpp}
+\inputcode{../src/ipc/synchronization.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/ipc/validation.hpp}
+\inputcode{../src/ipc/validation.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/common/signals.cpp}
+\inputcode{../src/common/signals.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/common/signals.hpp}
+\inputcode{../src/common/signals.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/main.cpp}
+\inputcode{../src/server/main.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/messages.cpp}
+\inputcode{../src/server/messages.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/messages.hpp}
+\inputcode{../src/server/messages.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/requests.cpp}
+\inputcode{../src/server/requests.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/server.cpp}
+\inputcode{../src/server/server.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/server.hpp}
+\inputcode{../src/server/server.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/users.cpp}
+\inputcode{../src/server/users.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/server/users.hpp}
+\inputcode{../src/server/users.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/client/cli.cpp}
+\inputcode{../src/client/cli.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/client/cli.hpp}
+\inputcode{../src/client/cli.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/client/client.cpp}
+\inputcode{../src/client/client.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/client/client.hpp}
+\inputcode{../src/client/client.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/client/main.cpp}
+\inputcode{../src/client/main.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/client/presentation.cpp}
+\inputcode{../src/client/presentation.cpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл src/client/presentation.hpp}
+\inputcode{../src/client/presentation.hpp}
+\end{listingblock}
+
+\begin{listingblock}{Файл CMakeLists.txt}
+\inputcode{../CMakeLists.txt}
+\end{listingblock}
+
+\appendixsection{Б}{Проверка работы и нагрузочное исследование}
+
+\begin{listingblock}{Протокол проверки текущей реализации}
+\inputterminal{inc/demo.txt}
+\end{listingblock}
+
+\begin{listingblock}{Скрипт нагрузочного исследования bench.py}
+\inputcode{../bench.py}
+\end{listingblock}
+
+\begin{listingblock}{Исходные результаты измерений}
+\inputterminal{inc/stats.txt}
+\end{listingblock}
+
+\appendixsection{В}{Фрагменты трассировки системных вызовов}
+
+\begin{listingblock}{Трассировка server}
+\inputterminal{inc/server-extract.txt}
+\end{listingblock}
+
+\begin{listingblock}{Трассировка user1}
+\inputterminal{inc/user1-extract.txt}
+\end{listingblock}
+
+\begin{listingblock}{Трассировка user2}
+\inputterminal{inc/user2-extract.txt}
+\end{listingblock}
+
+\begin{listingblock}{Трассировка user3}
+\inputterminal{inc/user3-extract.txt}
+\end{listingblock}
+
+\end{document}

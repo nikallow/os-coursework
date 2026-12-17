@@ -1,0 +1,19 @@
+31977 11:58:08.359907 openat(AT_FDCWD</home/nikallow/Code/1-mai/3-os/coursework>, "/dev/shm/os-coursework-v30-1000-default", O_RDWR|O_NOFOLLOW|O_CLOEXEC) = 3</dev/shm/os-coursework-v30-1000-default> <0.000025>
+31977 11:58:08.360005 fstat(3</dev/shm/os-coursework-v30-1000-default>, {st_mode=S_IFREG|0600, st_size=1125672, ...}) = 0 <0.000017>
+31977 11:58:08.360157 flock(3</dev/shm/os-coursework-v30-1000-default>, LOCK_SH|LOCK_NB) = 0 <0.000014>
+31977 11:58:08.360226 fstat(3</dev/shm/os-coursework-v30-1000-default>, {st_mode=S_IFREG|0600, st_size=1125672, ...}) = 0 <0.000017>
+31977 11:58:08.360657 mmap(NULL, 1125672, PROT_READ|PROT_WRITE, MAP_SHARED, 3</dev/shm/os-coursework-v30-1000-default>, 0) = 0x7fc54c0ed000 <0.000021>
+31977 11:58:08.360750 futex(0x7fc54c0ed008, FUTEX_WAKE, 1) = 1 <0.000015>
+31977 11:58:08.360805 futex(0x7fc54c0ed050, FUTEX_WAIT_BITSET, 0, {tv_sec=46617, tv_nsec=656000000}, FUTEX_BITSET_MATCH_ANY) = 0 <0.000078>
+31977 11:58:08.361338 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x7fc54bdffce8, parent_tid=0x7fc54bdff990, exit_signal=0, stack=0x7fc54b5ff000, stack_size=0x7fff40, tls=0x7fc54bdff6c0} => {parent_tid=[31978]}, 88) = 31978 <0.000064>
+31977 11:58:25.697318 read(0</dev/pts/3<char 136:3>>, "/send user2 \320\237\321\200\320\270\320\262\320\265\321\202\n", 4096) = 25 <0.000069>
+31977 11:58:25.697831 write(1</dev/pts/3<char 136:3>>, "[accepted]\n", 11) = 11 <0.000023>
+31978 11:58:34.534142 write(1</dev/pts/3<char 136:3>>, "[user2] \320\237\321\200\320\270\320\262\320\265\321\202\n", 21) = 21 <0.000019>
+31977 11:59:02.889227 read(0</dev/pts/3<char 136:3>>, "/after 10s user1 \320\235\320\260\320\277\320\276\320\274\320\270\320\275\320"..., 4096) = 40 <0.000109>
+31977 11:59:02.889727 write(1</dev/pts/3<char 136:3>>, "[accepted]\n", 11) = 11 <0.000020>
+31978 11:59:12.890536 write(1</dev/pts/3<char 136:3>>, "[user1] \320\235\320\260\320\277\320\276\320\274\320\270\320\275\320\260\320\275\320\270\320\265\n", 31) = 31 <0.000036>
+31977 11:59:15.717011 read(0</dev/pts/3<char 136:3>>, "/quit\n", 4096) = 6 <0.000025>
+31978 11:59:15.717784 +++ exited with 0 +++
+31977 11:59:15.717876 munmap(0x7fc54c0ed000, 1125672) = 0 <0.000045>
+31977 11:59:15.717975 close(3</dev/shm/os-coursework-v30-1000-default>) = 0 <0.000022>
+31977 11:59:15.718499 +++ exited with 0 +++

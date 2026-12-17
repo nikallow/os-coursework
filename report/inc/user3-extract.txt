@@ -1,0 +1,9 @@
+32132 11:58:17.398343 openat(AT_FDCWD</home/nikallow/Code/1-mai/3-os/coursework>, "/dev/shm/os-coursework-v30-1000-default", O_RDWR|O_NOFOLLOW|O_CLOEXEC) = 3</dev/shm/os-coursework-v30-1000-default> <0.000032>
+32132 11:58:17.398677 mmap(NULL, 1125672, PROT_READ|PROT_WRITE, MAP_SHARED, 3</dev/shm/os-coursework-v30-1000-default>, 0) = 0x7f2292eed000 <0.000018>
+32132 11:58:41.461419 read(0</dev/pts/5<char 136:5>>, "/after 10s user2 \320\236\321\202\320\273\320\276\320\266\320\265\320\275\320"..., 4096) = 57 <0.000041>
+32132 11:58:41.462055 write(1</dev/pts/5<char 136:5>>, "[accepted]\n", 11) = 11 <0.000034>
+32132 11:58:43.529150 read(0</dev/pts/5<char 136:5>>, "/quit\n", 4096) = 6 <0.000038>
+32133 11:58:43.530532 +++ exited with 0 +++
+32132 11:58:43.530610 munmap(0x7f2292eed000, 1125672) = 0 <0.000018>
+32132 11:58:43.530710 close(3</dev/shm/os-coursework-v30-1000-default>) = 0 <0.000022>
+32132 11:58:43.531163 +++ exited with 0 +++

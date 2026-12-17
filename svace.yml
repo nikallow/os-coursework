@@ -1,0 +1,279 @@
+stages:
+  - analyze
+
+variables:
+  GIT_SSL_NO_VERIFY: "true"
+
+svace-analysis:
+  stage: analyze
+
+  tags:
+    - svace-test
+
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+    - when: never
+
+  script:
+    - |
+      set -e
+      set -o pipefail
+
+      echo "========================================"
+      echo "SVACE CI"
+      echo "========================================"
+      echo "Project: $CI_PROJECT_PATH"
+      echo "Branch:  $CI_COMMIT_REF_NAME"
+      echo "Commit:  $CI_COMMIT_SHORT_SHA"
+      echo "Type:    $SVACE_PROJECT_TYPE"
+      echo "========================================"
+
+      if [ -z "$SVACE_PROJECT_TYPE" ]; then
+        echo "ERROR: SVACE_PROJECT_TYPE is not set"
+        exit 1
+      fi
+
+      if [ -z "$SVACER_USER" ]; then
+        echo "ERROR: SVACER_USER is empty"
+        exit 1
+      fi
+
+      if [ -z "$SVACER_PASSWORD" ]; then
+        echo "ERROR: SVACER_PASSWORD is empty"
+        exit 1
+      fi
+
+      echo
+      echo "=== ENVIRONMENT ==="
+
+      svace --version
+
+      rm -rf .svace-dir
+      rm -rf .svacer-dir
+      rm -rf build
+      rm -rf bin
+      rm -rf obj
+
+      rm -f svace-build.log
+      rm -f svace-analyze.log
+      rm -f svacer-upload.log
+
+      svace init
+
+      echo
+      echo "========================================"
+      echo "BUILD"
+      echo "========================================"
+
+      case "$SVACE_PROJECT_TYPE" in
+
+        cmake)
+          echo "Project type: CMake"
+
+          cmake --version | head -n 1
+          g++ --version | head -n 1
+
+          if svace build \
+            cmake --build "$( \
+              cmake \
+                -S . \
+                -B build \
+                -DCMAKE_BUILD_TYPE=Debug \
+                >/dev/null 2>&1 \
+              && echo build \
+            )" \
+            --clean-first \
+            --parallel "$(nproc)" \
+            > svace-build.log 2>&1
+          then
+            echo "✓ CMake build successful"
+          else
+            echo "✗ CMake build failed"
+            echo
+            cat svace-build.log
+            exit 1
+          fi
+          ;;
+
+        make)
+          echo "Project type: Make"
+
+          make --version | head -n 1
+          gcc --version | head -n 1
+
+          make clean >/dev/null 2>&1 || true
+
+          if svace build \
+            make -B -j"$(nproc)" \
+            > svace-build.log 2>&1
+          then
+            echo "✓ Make build successful"
+          else
+            echo "✗ Make build failed"
+            echo
+            cat svace-build.log
+            exit 1
+          fi
+          ;;
+
+        dotnet)
+          echo "Project type: .NET"
+
+          dotnet --version
+
+          if svace build \
+            dotnet build \
+            --no-incremental \
+            > svace-build.log 2>&1
+          then
+            echo "✓ .NET build successful"
+          else
+            echo "✗ .NET build failed"
+            echo
+            cat svace-build.log
+            exit 1
+          fi
+          ;;
+
+        maven)
+          echo "Project type: Maven"
+
+          java -version 2>&1 | head -n 1
+          mvn -version | head -n 1
+
+          if svace build \
+            mvn clean package -DskipTests \
+            > svace-build.log 2>&1
+          then
+            echo "✓ Maven build successful"
+          else
+            echo "✗ Maven build failed"
+            echo
+            cat svace-build.log
+            exit 1
+          fi
+          ;;
+
+        *)
+          echo "ERROR: Unknown project type: $SVACE_PROJECT_TYPE"
+          echo
+          echo "Supported types:"
+          echo "  cmake"
+          echo "  make"
+          echo "  dotnet"
+          echo "  maven"
+          exit 1
+          ;;
+      esac
+
+      echo
+      echo "========================================"
+      echo "SVACE ANALYSIS"
+      echo "========================================"
+
+      if svace analyze > svace-analyze.log 2>&1
+      then
+        echo "✓ Svace analysis completed"
+      else
+        echo "✗ Svace analysis failed"
+        echo
+        cat svace-analyze.log
+        exit 1
+      fi
+
+      SVACE_RESULTS_ID="$(
+        sed -n 's/^Svace results ID (only svres): //p' \
+          svace-analyze.log |
+        tail -n 1
+      )"
+
+      TOTAL_WARNINGS="$(
+        sed -n 's/^Total warnings: //p' \
+          svace-analyze.log |
+        tail -n 1
+      )"
+
+      if [ -z "$SVACE_RESULTS_ID" ]; then
+        echo "ERROR: Cannot determine Svace results ID"
+        echo
+        cat svace-analyze.log
+        exit 1
+      fi
+
+      echo
+      echo "========================================"
+      echo "FOUND DEFECTS"
+      echo "========================================"
+
+      DEFECTS="$(
+        sed -n \
+          '/^Analysis results:/,/^Number of analyzed source code lines:/p' \
+          svace-analyze.log |
+        sed '/^Analysis results:/d' |
+        sed '/^Number of analyzed source code lines:/d'
+      )"
+
+      if [ -n "$DEFECTS" ]; then
+        echo "$DEFECTS"
+      else
+        echo "No defects found"
+      fi
+
+      echo
+      echo "========================================"
+      echo "SVACE SUMMARY"
+      echo "========================================"
+      echo "Total warnings: ${TOTAL_WARNINGS:-0}"
+      echo "Results ID:     $SVACE_RESULTS_ID"
+      echo "Project:        $CI_PROJECT_PATH"
+      echo "Branch:         $CI_COMMIT_REF_NAME"
+      echo "Commit:         $CI_COMMIT_SHORT_SHA"
+      echo "Type:           $SVACE_PROJECT_TYPE"
+
+      echo
+      echo "========================================"
+      echo "UPLOAD TO SVACER"
+      echo "========================================"
+
+      if svacer import \
+        --host 127.0.0.1 \
+        --port 8080 \
+        --grpc 3002 \
+        --user "$SVACER_USER" \
+        --password "$SVACER_PASSWORD" \
+        --project "$CI_PROJECT_PATH_SLUG" \
+        --branch "$CI_COMMIT_REF_SLUG" \
+        --snapshot "$CI_COMMIT_SHORT_SHA" \
+        --if-no-branch create-empty \
+        --results-object "$SVACE_RESULTS_ID" \
+        --svace /usr/bin/svace \
+        --upload \
+        "$CI_PROJECT_DIR" \
+        > svacer-upload.log 2>&1
+      then
+        echo "✓ Upload to Svacer successful"
+      else
+        echo "✗ Upload to Svacer failed"
+        echo
+        cat svacer-upload.log
+        exit 1
+      fi
+
+      echo
+      echo "Svacer project:  $CI_PROJECT_PATH_SLUG"
+      echo "Svacer branch:   $CI_COMMIT_REF_SLUG"
+      echo "Svacer snapshot: $CI_COMMIT_SHORT_SHA"
+
+      echo
+      echo "========================================"
+      echo "JOB SUCCESS"
+      echo "========================================"
+
+  artifacts:
+    when: always
+    expire_in: 7 days
+
+    paths:
+      - svace-build.log
+      - svace-analyze.log
+      - svacer-upload.log

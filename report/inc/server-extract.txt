@@ -1,0 +1,14 @@
+31946 11:58:04.635849 openat(AT_FDCWD</home/nikallow/Code/1-mai/3-os/coursework>, "/dev/shm/os-coursework-v30-1000-default", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 3</dev/shm/os-coursework-v30-1000-default> <0.000057>
+31946 11:58:04.635956 fstat(3</dev/shm/os-coursework-v30-1000-default>, {st_mode=S_IFREG|0600, st_size=0, ...}) = 0 <0.000011>
+31946 11:58:04.636020 flock(3</dev/shm/os-coursework-v30-1000-default>, LOCK_EX|LOCK_NB) = 0 <0.000015>
+31946 11:58:04.636076 fallocate(3</dev/shm/os-coursework-v30-1000-default>, 0, 0, 1125672) = 0 <0.000576>
+31946 11:58:04.636692 mmap(NULL, 1125672, PROT_READ|PROT_WRITE, MAP_SHARED, 3</dev/shm/os-coursework-v30-1000-default>, 0) = 0x7fc40dced000 <0.000018>
+31946 11:58:04.637263 flock(3</dev/shm/os-coursework-v30-1000-default>, LOCK_UN) = 0 <0.000014>
+31946 11:58:04.637458 futex(0x7fc40dced008, FUTEX_WAIT_BITSET, 0, {tv_sec=46613, tv_nsec=933000000}, FUTEX_BITSET_MATCH_ANY) = -1 ETIMEDOUT (Connection timed out) <0.100484>
+31946 11:58:08.360859 futex(0x7fc40dced050, FUTEX_WAKE, 1) = 1 <0.000016>
+31946 11:59:23.226213 unlink("/dev/shm/os-coursework-v30-1000-default") = 0 <0.000089>
+31946 11:59:23.226420 flock(3</dev/shm/os-coursework-v30-1000-default>(deleted), LOCK_EX|LOCK_NB) = 0 <0.000030>
+31946 11:59:23.226560 munmap(0x7fc40dced000, 1125672) = 0 <0.000252>
+31946 11:59:23.226858 close(3</dev/shm/os-coursework-v30-1000-default>(deleted)) = 0 <0.000548>
+31946 11:59:23.227669 exit_group(0)     = ?
+31946 11:59:23.228072 +++ exited with 0 +++
