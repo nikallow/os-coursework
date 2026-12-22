@@ -21,3 +21,20 @@ Elapsed since acceptance: 2.105 s (recipient reconnected)
 user2 < /quit
 user2: exit=0
 server: exit=0
+
+Recovery test, 22.12.2026
+Server started
+Connected as 'user2'. Type /help.
+Connected as 'user1'. Type /help.
+user1: /after 2s user2 after_kill
+[accepted]
+kill -KILL 22; exit=137
+Reconnect 1/40: Connected as 'user1'. Type /help.
+Reconnect 40/40: Connected as 'user1'. Type /help.
+[user1] after_kill
+40/40 reconnects after SIGKILL succeeded
+Connected as 'user3'. Type /help.
+[accepted]
+[user3] still_online
+user2, user3, server: exit=0
+SHM name removed
