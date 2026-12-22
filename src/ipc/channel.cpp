@@ -33,7 +33,7 @@ CallResult ClientChannel::connect(const char* login, const volatile sig_atomic_t
         SlotMutexGuard guard;
         const int rc = guard.try_lock(slot);
 
-        if (rc != 0 || slot.state != SlotState::Free) {
+        if (rc != 0 || slot.state != SlotState::Free || !memory_.claim_slot(i)) {
             continue;
         }
 

@@ -8,6 +8,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <new>
 
 #include "ipc/shared_region.hpp"
@@ -61,6 +62,16 @@ void close_fd(int& fd) {
 
         fd = -1;
     }
+}
+
+struct flock slot_lock(uint32_t idx) {
+    struct flock lock{};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    lock.l_start = idx;
+    lock.l_len = 1;
+
+    return lock;
 }
 
 }
@@ -191,6 +202,21 @@ void SharedMemoryOwner::destroy_initialized_primitives() const {
     }
 }
 
+bool SharedMemoryOwner::slot_has_client(uint32_t idx) const {
+    auto lock = slot_lock(idx);
+
+    while (fcntl(shm_fd_, F_GETLK, &lock) == -1) {
+        if (errno == EINTR) {
+            continue;
+        }
+
+        std::perror("fcntl(F_GETLK)");
+        std::_Exit(1);
+    }
+
+    return lock.l_type != F_UNLCK;
+}
+
 void SharedMemoryOwner::shutdown() {
     if (shm_fd_ < 0) {
         return;
@@ -270,6 +296,24 @@ bool SharedMemoryClient::attach() {
 
     shm_fd_ = descriptor.release();
     region_ = region;
+
+    return true;
+}
+
+bool SharedMemoryClient::claim_slot(uint32_t idx) const {
+    auto lock = slot_lock(idx);
+
+    while (fcntl(shm_fd_, F_SETLK, &lock) == -1) {
+        if (errno == EINTR) {
+            continue;
+        }
+
+        if (errno != EACCES && errno != EAGAIN) {
+            std::perror("fcntl(F_SETLK)");
+        }
+
+        return false;
+    }
 
     return true;
 }

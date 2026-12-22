@@ -15,6 +15,7 @@ class SharedMemoryOwner {
     SharedMemoryOwner& operator=(const SharedMemoryOwner&) = delete;
 
     bool create();
+    bool slot_has_client(uint32_t idx) const;
     void shutdown();
     SharedRegion* region() { return region_; }
 
@@ -39,6 +40,7 @@ class SharedMemoryClient {
     SharedMemoryClient& operator=(const SharedMemoryClient&) = delete;
 
     bool attach();
+    bool claim_slot(uint32_t idx) const;
     void detach();
     SharedRegion* region() { return region_; }
     bool is_attached() const { return region_ != nullptr; }

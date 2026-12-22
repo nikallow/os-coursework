@@ -200,6 +200,14 @@ svace-analysis:
         exit 1
       fi
 
+      # Export individual warnings and traces for the coursework report.
+      SVRES_FILE=".svace-dir/shared/data/${SVACE_RESULTS_ID:0:2}/${SVACE_RESULTS_ID}"
+
+      if ! svace svres2sarif --out svace-results.sarif "$SVRES_FILE"; then
+        rm -f svace-results.sarif
+        echo "WARN: Could not export Svace results to SARIF"
+      fi
+
       echo
       echo "========================================"
       echo "FOUND DEFECTS"
@@ -277,3 +285,4 @@ svace-analysis:
       - svace-build.log
       - svace-analyze.log
       - svacer-upload.log
+      - svace-results.sarif

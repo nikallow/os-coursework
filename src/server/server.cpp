@@ -29,7 +29,8 @@ bool Server::lock_slot(uint32_t idx, SlotMutexGuard& guard) {
         std::_Exit(1);
     }
 
-    if (slot.state == SlotState::Broken) {
+    if (slot.state == SlotState::Broken ||
+        (slot.state != SlotState::Free && !shm_.slot_has_client(idx))) {
         slot_users_[idx] = kMaxUsers;
         recycle_slot(slot);
     }

@@ -28,8 +28,6 @@ bool TerminalOutput::write(const std::string& text) {
 
         if (count > 0) {
             offset += count;
-        } else if (count < 0 && errno == EINTR) {
-            continue;
         } else {
             failed_ = true;
         }
